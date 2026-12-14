@@ -27,6 +27,19 @@ using aidl::android::hardware::bluetooth::Status;
 
 namespace aidl::android::hardware::bluetooth::impl {
 
+// BCM43456 (BCM4345C5) sends a Command Complete for
+// HCI_Change_Connection_Packet_Type (0x040F) after the Command Status
+// required by the spec. packages/modules/Bluetooth aborts if that complete
+// arrives while another command is outstanding. The host never waits for a
+// Command Complete for this opcode, so drop only that event.
+static bool IsSpuriousChangeConnectionPacketTypeComplete(
+    const std::vector<uint8_t>& event) {
+  // H4 has already removed the packet type byte:
+  // [0] event code, [1] length, [2] num packets, [3..4] opcode, little endian
+  return event.size() >= 5 && event[0] == 0x0e && event[3] == 0x0f &&
+         event[4] == 0x04;
+}
+
 void OnDeath(void* cookie);
 
 class BluetoothDeathRecipient {
@@ -133,6 +146,12 @@ ndk::ScopedAStatus BluetoothHci::initialize(
         mCb->scoDataReceived(raw_sco);
       },
       [this](const std::vector<uint8_t>& raw_event) {
+        if (IsSpuriousChangeConnectionPacketTypeComplete(raw_event)) {
+          ALOGW(
+              "Dropping spurious Command Complete for "
+              "HCI_Change_Connection_Packet_Type");
+          return;
+        }
         mCb->hciEventReceived(raw_event);
       },
       [this](const std::vector<uint8_t>& raw_iso) {
